@@ -49,7 +49,14 @@
     aria-controls={`row-body-${entry.key}`}
   >
     <span class="chevron" class:open={expanded} aria-hidden="true">›</span>
-    <code class="row-key">{entry.key}</code>
+    <span class="row-key-block">
+      {#if entry.group.length > 0}
+        <span class="row-group" title={entry.group.join(" › ")}>
+          {entry.group.join(" › ")}
+        </span>
+      {/if}
+      <code class="row-key">{entry.key}</code>
+    </span>
     <span class="row-source" title={sourceValue}>{sourceValue || "—"}</span>
   </button>
 

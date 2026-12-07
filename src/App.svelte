@@ -133,6 +133,15 @@
       >
         Change source
       </button>
+      <button
+        class="button secondary small"
+        type="button"
+        disabled={app.linkedFiles.length === 0 || app.refreshing}
+        onclick={() => app.refresh()}
+        title="Refresh if source file directly edited"
+      >
+        <span aria-hidden="true">↻</span> Refresh
+      </button>
       <button class="button secondary small" type="button" onclick={() => (showSettings = true)}>
         Settings
       </button>

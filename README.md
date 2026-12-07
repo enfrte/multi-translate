@@ -9,8 +9,8 @@ Built with Tauri 2 (Rust) and Svelte 5.
 
 ## Features
 
-- Link flat JSON translation files, one per language, with a searchable
-  ISO 639-1 language picker and an optional flag/country override.
+- Link flat or comment-grouped JSON translation files, one per language, with a
+  searchable ISO 639-1 language picker and an optional flag/country override.
 - The first linked file becomes the source file; change it at any time from the
   File menu or the toolbar.
 - Source-ordered key list with a search box that matches keys and values in
@@ -140,7 +140,8 @@ parameter. It is stored locally and masked in error logs.
 
 ## Translation file format
 
-Each linked file must be a flat JSON object with string keys and string values:
+Each linked file must be a JSON object with string translation values. Keys can
+be flat:
 
 ```json
 {
@@ -149,13 +150,32 @@ Each linked file must be a flat JSON object with string keys and string values:
 }
 ```
 
-Nested objects, arrays, numbers, booleans, and `null` values are rejected.
-Duplicate keys make a file invalid until the duplicate is fixed.
+Keys can also be grouped under a comment key whose value is an object:
+
+```json
+{
+  "START_BUTTON": "Start",
+  "This is a comment that groups a subset of translations": {
+    "DOWNLOAD_FILE": "Download file",
+    "DELETE_FILE": "Delete file"
+  },
+  "CANCEL_BUTTON": "Cancel"
+}
+```
+
+Comment groups can be nested and are shown above each key in the list. They are
+preserved when the file is saved, including their order. Translation keys are
+matched across languages by their leaf key, so the comment text does not have to
+match between files. A translation key must be unique across the whole file.
+
+Arrays, numbers, booleans, and `null` values are rejected. Duplicate keys make a
+file invalid until the duplicate is fixed.
 
 Saving writes UTF-8 without a BOM, two-space indentation, unescaped non-ASCII
 characters, and a trailing newline. The file is re-read before every save so
-external edits are kept, and writes are atomic (same-directory temporary file
-followed by a rename).
+external edits and comment groups are kept, and writes are atomic
+(same-directory temporary file followed by a rename). New keys are added at the
+top level.
 
 ## Project layout
 
@@ -163,7 +183,7 @@ followed by a rename).
 src-tauri/src/
   lib.rs            app builder, plugins, menu, command registration
   commands.rs       thin Tauri commands and error mapping
-  translations.rs   flat-JSON parsing, validation, atomic saving
+  translations.rs   JSON parsing (flat and comment-grouped), validation, atomic saving
   mymemory.rs       MyMemory client, chunking, placeholder protection
   logging.rs        dated error log and email masking
   settings.rs       linked files, source path, contact email persistence

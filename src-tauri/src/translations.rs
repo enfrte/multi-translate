@@ -13,21 +13,39 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub struct Entry {
     pub key: String,
     pub value: String,
+    /// Comment keys that group this entry, outermost first.
+    pub group: Vec<String>,
+}
+
+/// The JSON document layout. Translation values are referenced by their index in
+/// `TranslationFile::entries`; object values are kept as comment groups so the
+/// file can be written back with its original structure.
+#[derive(Debug, Clone)]
+enum Node {
+    Entry(usize),
+    Group { key: String, children: Vec<Node> },
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct TranslationFile {
     pub entries: Vec<Entry>,
+    nodes: Vec<Node>,
     index: HashMap<String, usize>,
 }
 
 impl TranslationFile {
     pub fn from_entries(entries: Vec<Entry>) -> Self {
         let mut index = HashMap::new();
+        let mut nodes = Vec::new();
         for (i, entry) in entries.iter().enumerate() {
             index.insert(entry.key.clone(), i);
+            insert_node(&mut nodes, &entry.group, i);
         }
-        Self { entries, index }
+        Self {
+            entries,
+            nodes,
+            index,
+        }
     }
 
     #[cfg(test)]
@@ -47,11 +65,14 @@ impl TranslationFile {
             self.entries[i].value = value.to_string();
             false
         } else {
-            self.index.insert(key.to_string(), self.entries.len());
+            let i = self.entries.len();
+            self.index.insert(key.to_string(), i);
             self.entries.push(Entry {
                 key: key.to_string(),
                 value: value.to_string(),
+                group: Vec::new(),
             });
+            self.nodes.push(Node::Entry(i));
             true
         }
     }
@@ -61,15 +82,151 @@ impl TranslationFile {
     }
 
     pub fn to_json_string(&self) -> Result<String, SaveError> {
-        let mut map = serde_json::Map::new();
-        for entry in &self.entries {
-            map.insert(entry.key.clone(), Value::String(entry.value.clone()));
-        }
-        let mut out =
-            serde_json::to_string_pretty(&map).map_err(|e| SaveError::Serialize(e.to_string()))?;
+        let value = nodes_to_value(&self.nodes, &self.entries);
+        let mut out = serde_json::to_string_pretty(&value)
+            .map_err(|e| SaveError::Serialize(e.to_string()))?;
         out.push('\n');
         Ok(out)
     }
+}
+
+fn insert_node(nodes: &mut Vec<Node>, group: &[String], entry_index: usize) {
+    let Some((name, rest)) = group.split_first() else {
+        nodes.push(Node::Entry(entry_index));
+        return;
+    };
+
+    let position = nodes
+        .iter()
+        .position(|node| matches!(node, Node::Group { key, .. } if key == name));
+    let position = match position {
+        Some(position) => position,
+        None => {
+            nodes.push(Node::Group {
+                key: name.clone(),
+                children: Vec::new(),
+            });
+            nodes.len() - 1
+        }
+    };
+
+    if let Node::Group { children, .. } = &mut nodes[position] {
+        insert_node(children, rest, entry_index);
+    }
+}
+
+fn nodes_to_value(nodes: &[Node], entries: &[Entry]) -> Value {
+    let mut map = serde_json::Map::new();
+    for node in nodes {
+        match node {
+            Node::Entry(i) => {
+                let entry = &entries[*i];
+                map.insert(entry.key.clone(), Value::String(entry.value.clone()));
+            }
+            Node::Group { key, children } => {
+                map.insert(key.clone(), nodes_to_value(children, entries));
+            }
+        }
+    }
+    Value::Object(map)
+}
+
+/// Deserialization helper that keeps object order and catches duplicate keys at
+/// every comment-group level. Only strings and objects are accepted as values.
+enum RawValue {
+    Text(String),
+    Object(Vec<(String, RawValue)>),
+}
+
+impl<'de> Deserialize<'de> for RawValue {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct RawValueVisitor;
+
+        impl<'de> Visitor<'de> for RawValueVisitor {
+            type Value = RawValue;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str(
+                    "a JSON object with string translation values and object comment groups",
+                )
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(RawValue::Text(value.to_string()))
+            }
+
+            fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                Ok(RawValue::Text(value))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut items = Vec::new();
+                let mut seen = std::collections::HashSet::new();
+
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(de::Error::custom(format!("duplicate key \"{key}\"")));
+                    }
+                    let value = map.next_value::<RawValue>()?;
+                    items.push((key, value));
+                }
+
+                Ok(RawValue::Object(items))
+            }
+        }
+
+        deserializer.deserialize_any(RawValueVisitor)
+    }
+}
+
+fn build_nodes(
+    items: Vec<(String, RawValue)>,
+    group: &mut Vec<String>,
+    entries: &mut Vec<Entry>,
+    index: &mut HashMap<String, usize>,
+) -> Result<Vec<Node>, String> {
+    let mut nodes = Vec::new();
+
+    for (key, value) in items {
+        match value {
+            RawValue::Text(value) => {
+                if index.contains_key(&key) {
+                    return Err(format!("duplicate key \"{key}\""));
+                }
+                let i = entries.len();
+                index.insert(key.clone(), i);
+                entries.push(Entry {
+                    key,
+                    value,
+                    group: group.clone(),
+                });
+                nodes.push(Node::Entry(i));
+            }
+            RawValue::Object(children) => {
+                group.push(key.clone());
+                let result = build_nodes(children, group, entries, index);
+                group.pop();
+                nodes.push(Node::Group {
+                    key,
+                    children: result?,
+                });
+            }
+        }
+    }
+
+    Ok(nodes)
 }
 
 impl<'de> Deserialize<'de> for TranslationFile {
@@ -77,36 +234,17 @@ impl<'de> Deserialize<'de> for TranslationFile {
     where
         D: Deserializer<'de>,
     {
-        struct FlatMapVisitor;
+        let raw = RawValue::deserialize(deserializer)?;
+        let RawValue::Object(items) = raw else {
+            return Err(de::Error::custom(
+                "the top-level JSON value must be an object",
+            ));
+        };
 
-        impl<'de> Visitor<'de> for FlatMapVisitor {
-            type Value = TranslationFile;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-                formatter.write_str("a flat JSON object with string keys and string values")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: MapAccess<'de>,
-            {
-                let mut entries: Vec<Entry> = Vec::new();
-                let mut index: HashMap<String, usize> = HashMap::new();
-
-                while let Some(key) = map.next_key::<String>()? {
-                    if index.contains_key(&key) {
-                        return Err(de::Error::custom(format!("duplicate key \"{key}\"")));
-                    }
-                    let value: String = map.next_value()?;
-                    index.insert(key.clone(), entries.len());
-                    entries.push(Entry { key, value });
-                }
-
-                Ok(TranslationFile { entries, index })
-            }
-        }
-
-        deserializer.deserialize_map(FlatMapVisitor)
+        let mut file = TranslationFile::default();
+        file.nodes = build_nodes(items, &mut Vec::new(), &mut file.entries, &mut file.index)
+            .map_err(de::Error::custom)?;
+        Ok(file)
     }
 }
 
@@ -150,7 +288,7 @@ fn duplicate_keys_from_message(message: &str) -> Vec<String> {
     keys
 }
 
-pub fn parse_flat_json(text: &str) -> Result<TranslationFile, ParseError> {
+pub fn parse_translation_json(text: &str) -> Result<TranslationFile, ParseError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim().is_empty() {
         return Ok(TranslationFile::default());
@@ -245,7 +383,7 @@ pub fn load_file(path: &Path) -> LoadedFile {
         }
     };
 
-    match parse_flat_json(&text) {
+    match parse_translation_json(&text) {
         Ok(file) => LoadedFile::ok(file),
         Err(err) => LoadedFile::invalid(err.message, err.line, err.column),
     }
@@ -291,7 +429,7 @@ fn read_text(path: &Path) -> Result<String, SaveError> {
 }
 
 fn parse_for_save(path: &Path, text: &str) -> Result<TranslationFile, SaveError> {
-    parse_flat_json(text).map_err(|err| {
+    parse_translation_json(text).map_err(|err| {
         let mut message = format!("Invalid JSON in {}: {}", path.display(), err.message);
         if let (Some(line), Some(column)) = (err.line, err.column) {
             message.push_str(&format!(" (line {line}, column {column})"));
@@ -401,7 +539,7 @@ mod tests {
     use std::io::Read;
 
     fn parse(text: &str) -> TranslationFile {
-        parse_flat_json(text).expect("valid JSON")
+        parse_translation_json(text).expect("valid JSON")
     }
 
     #[test]
@@ -412,11 +550,13 @@ mod tests {
             vec![
                 Entry {
                     key: "Z_KEY".into(),
-                    value: "z".into()
+                    value: "z".into(),
+                    group: Vec::new()
                 },
                 Entry {
                     key: "A_KEY".into(),
-                    value: "a".into()
+                    value: "a".into(),
+                    group: Vec::new()
                 }
             ]
         );
@@ -424,37 +564,120 @@ mod tests {
     }
 
     #[test]
+    fn parses_comment_groups_in_order() {
+        let file = parse(
+            r#"{
+                "START_BUTTON": "Start",
+                "This is a comment that groups a subset of translations": {
+                    "DOWNLOAD_FILE": "Download file",
+                    "DELETE_FILE": "Delete file"
+                },
+                "CANCEL_BUTTON": "Cancel"
+            }"#,
+        );
+
+        let group = vec!["This is a comment that groups a subset of translations".to_string()];
+        assert_eq!(
+            file.entries,
+            vec![
+                Entry {
+                    key: "START_BUTTON".into(),
+                    value: "Start".into(),
+                    group: Vec::new()
+                },
+                Entry {
+                    key: "DOWNLOAD_FILE".into(),
+                    value: "Download file".into(),
+                    group: group.clone()
+                },
+                Entry {
+                    key: "DELETE_FILE".into(),
+                    value: "Delete file".into(),
+                    group
+                },
+                Entry {
+                    key: "CANCEL_BUTTON".into(),
+                    value: "Cancel".into(),
+                    group: Vec::new()
+                },
+            ]
+        );
+        assert_eq!(file.get("DOWNLOAD_FILE"), Some("Download file"));
+    }
+
+    #[test]
+    fn parses_nested_comment_groups() {
+        let file = parse(
+            r#"{
+                "Files": {
+                    "Actions": {
+                        "DOWNLOAD_FILE": "Download file"
+                    }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            file.entries,
+            vec![Entry {
+                key: "DOWNLOAD_FILE".into(),
+                value: "Download file".into(),
+                group: vec!["Files".into(), "Actions".into()]
+            }]
+        );
+    }
+
+    #[test]
     fn empty_and_empty_object_are_valid() {
         assert!(parse("").entries.is_empty());
         assert!(parse("   \n").entries.is_empty());
         assert!(parse("{}").entries.is_empty());
+        assert!(parse(r#"{"Empty group":{}}"#).entries.is_empty());
     }
 
     #[test]
-    fn rejects_nested_and_non_string_values() {
+    fn rejects_non_string_and_non_object_values() {
         for text in [
-            r#"{"A":{"B":"C"}}"#,
             r#"{"A":["B"]}"#,
             r#"{"A":1}"#,
             r#"{"A":true}"#,
             r#"{"A":null}"#,
+            r#"{"A":{"B":1}}"#,
+            r#"{"A":{"B":["C"]}}"#,
             r#"[]"#,
             r#""text""#,
         ] {
-            assert!(parse_flat_json(text).is_err(), "expected rejection: {text}");
+            assert!(
+                parse_translation_json(text).is_err(),
+                "expected rejection: {text}"
+            );
         }
     }
 
     #[test]
     fn rejects_duplicate_keys() {
-        let err = parse_flat_json(r#"{"A":"1","A":"2"}"#).unwrap_err();
+        let err = parse_translation_json(r#"{"A":"1","A":"2"}"#).unwrap_err();
+        assert!(err.message.contains("duplicate key \"A\""));
+        assert_eq!(err.duplicate_keys(), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_inside_groups() {
+        let err = parse_translation_json(r#"{"Group":{"A":"1","A":"2"}}"#).unwrap_err();
+        assert!(err.message.contains("duplicate key \"A\""));
+        assert_eq!(err.duplicate_keys(), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn rejects_duplicate_translation_keys_across_groups() {
+        let err = parse_translation_json(r#"{"First":{"A":"1"},"Second":{"A":"2"}}"#).unwrap_err();
         assert!(err.message.contains("duplicate key \"A\""));
         assert_eq!(err.duplicate_keys(), vec!["A".to_string()]);
     }
 
     #[test]
     fn invalid_json_reports_line_and_column() {
-        let err = parse_flat_json("{\n  \"A\": \"x\",\n  bad\n}").unwrap_err();
+        let err = parse_translation_json("{\n  \"A\": \"x\",\n  bad\n}").unwrap_err();
         assert!(err.line.is_some());
         assert!(err.column.is_some());
     }
@@ -469,6 +692,92 @@ mod tests {
         );
         assert!(!text.contains("\\u00e4"));
         assert!(!text.starts_with('\u{feff}'));
+    }
+
+    #[test]
+    fn serializes_comment_groups_in_place() {
+        let file = parse(
+            r#"{
+                "START_BUTTON": "Start",
+                "This is a comment that groups a subset of translations": {
+                    "DOWNLOAD_FILE": "Download file",
+                    "DELETE_FILE": "Delete file"
+                },
+                "CANCEL_BUTTON": "Cancel"
+            }"#,
+        );
+        let text = file.to_json_string().unwrap();
+        assert_eq!(
+            text,
+            "{\n  \"START_BUTTON\": \"Start\",\n  \"This is a comment that groups a subset of translations\": {\n    \"DOWNLOAD_FILE\": \"Download file\",\n    \"DELETE_FILE\": \"Delete file\"\n  },\n  \"CANCEL_BUTTON\": \"Cancel\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn serializes_nested_and_empty_comment_groups() {
+        let file = parse(r#"{"A":{"Empty":{},"B":{"C":"c"}}}"#);
+        assert_eq!(
+            file.to_json_string().unwrap(),
+            "{\n  \"A\": {\n    \"Empty\": {},\n    \"B\": {\n      \"C\": \"c\"\n    }\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn from_entries_rebuilds_comment_groups() {
+        let file = TranslationFile::from_entries(vec![
+            Entry {
+                key: "START_BUTTON".into(),
+                value: "Start".into(),
+                group: Vec::new(),
+            },
+            Entry {
+                key: "DOWNLOAD_FILE".into(),
+                value: "Download file".into(),
+                group: vec!["Files".into()],
+            },
+        ]);
+        assert_eq!(
+            file.to_json_string().unwrap(),
+            "{\n  \"START_BUTTON\": \"Start\",\n  \"Files\": {\n    \"DOWNLOAD_FILE\": \"Download file\"\n  }\n}\n"
+        );
+    }
+
+    #[test]
+    fn saves_grouped_key_without_losing_its_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("en.json");
+        fs::write(
+            &path,
+            "{\n  \"START_BUTTON\": \"Start\",\n  \"Files\": {\n    \"DOWNLOAD_FILE\": \"Download file\"\n  },\n  \"CANCEL_BUTTON\": \"Cancel\"\n}\n",
+        )
+        .unwrap();
+
+        let outcome = save_translation(&path, "DOWNLOAD_FILE", "Save file").unwrap();
+        assert!(!outcome.appended);
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"START_BUTTON\": \"Start\",\n  \"Files\": {\n    \"DOWNLOAD_FILE\": \"Save file\"\n  },\n  \"CANCEL_BUTTON\": \"Cancel\"\n}\n"
+        );
+    }
+
+    #[test]
+    fn appends_new_key_at_top_level_of_grouped_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("en.json");
+        fs::write(
+            &path,
+            "{\n  \"Files\": {\n    \"DOWNLOAD_FILE\": \"Download file\"\n  }\n}\n",
+        )
+        .unwrap();
+
+        let outcome = save_translation(&path, "NEW_KEY", "New value").unwrap();
+        assert!(outcome.appended);
+
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "{\n  \"Files\": {\n    \"DOWNLOAD_FILE\": \"Download file\"\n  },\n  \"NEW_KEY\": \"New value\"\n}\n"
+        );
     }
 
     #[test]

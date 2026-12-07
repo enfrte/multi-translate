@@ -27,6 +27,7 @@ class AppStore {
   state = $state<AppState | null>(null);
   info = $state<AppInfo | null>(null);
   loading = $state(true);
+  refreshing = $state(false);
   fatalError = $state<string | null>(null);
   search = $state("");
   expandedKeys = $state<string[]>([]);
@@ -144,6 +145,19 @@ class AppStore {
       this.showToast("File removed from the linked list", "success");
     } catch (error) {
       this.showToast(normalizeError(error).message, "error");
+    }
+  }
+
+  async refresh(): Promise<void> {
+    if (this.refreshing || this.linkedFiles.length === 0) return;
+    this.refreshing = true;
+    try {
+      this.applyState(await api.getAppState());
+      this.showToast("Reloaded from disk", "success");
+    } catch (error) {
+      this.showToast(normalizeError(error).message, "error");
+    } finally {
+      this.refreshing = false;
     }
   }
 

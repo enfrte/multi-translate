@@ -610,6 +610,22 @@ code {
   transform: rotate(90deg);
 }
 
+.row-key-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.row-group {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .row-key {
   font-family: var(--mono);
   font-size: 12.5px;

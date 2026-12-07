@@ -3,6 +3,8 @@ export type FileStatus = "ok" | "missing" | "invalid";
 export interface Entry {
   key: string;
   value: string;
+  /** Comment keys that group this entry, outermost first. */
+  group: string[];
 }
 
 export interface LinkedFileView {
