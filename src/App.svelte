@@ -38,6 +38,12 @@
       `Multi Translate${version}\n\nEdit linked translation JSON files side by side and machine-translate text with MyMemory.\n\n${
         app.info?.logDir ? `Error logs: ${app.info.logDir}` : ""
       }`,
+      [
+        {
+          label: "GitHub — enfrte/multi-translate",
+          url: "https://github.com/enfrte/multi-translate",
+        },
+      ],
     );
   }
 

@@ -2,7 +2,7 @@ import { tick } from "svelte";
 import { open } from "@tauri-apps/plugin-dialog";
 import * as api from "./api";
 import { normalizeError } from "./api";
-import { dialogs } from "./dialogs.svelte";
+import { dialogs, type AlertLink } from "./dialogs.svelte";
 import type {
   AddValue,
   AppInfo,
@@ -220,8 +220,8 @@ class AppStore {
     return dialogs.confirm(options);
   }
 
-  alert(title: string, message: string) {
-    return dialogs.alert(title, message);
+  alert(title: string, message: string, links?: AlertLink[]) {
+    return dialogs.alert(title, message, links);
   }
 
   async addKey(key: string, values: AddValue[]): Promise<FileWriteResult[]> {

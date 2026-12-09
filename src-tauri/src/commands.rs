@@ -736,6 +736,26 @@ pub async fn open_log_folder(app: tauri::AppHandle) -> CmdResult<()> {
     Ok(())
 }
 
+#[tauri::command]
+pub async fn open_url(app: tauri::AppHandle, url: String) -> CmdResult<()> {
+    let state = app.state::<AppState>();
+    if !url.starts_with("https://") {
+        return Err(log_err(
+            &state,
+            "open_url",
+            CommandError::new("invalid_url", "Only HTTPS links can be opened").path(url),
+        ));
+    }
+    if let Err(err) = app.opener().open_url(&url, None::<&str>) {
+        return Err(log_err(
+            &state,
+            "open_url",
+            CommandError::new("open_failed", format!("Could not open link: {err}")).path(url),
+        ));
+    }
+    Ok(())
+}
+
 fn save_command_error(path: &str, key: &str, err: translations::SaveError) -> CommandError {
     CommandError::new(err.code(), err.to_string())
         .path(path)

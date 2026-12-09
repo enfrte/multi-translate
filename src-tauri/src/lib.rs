@@ -40,6 +40,7 @@ pub fn run() {
             commands::get_error_logs,
             commands::open_log,
             commands::open_log_folder,
+            commands::open_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Multi Translate");

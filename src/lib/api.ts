@@ -123,3 +123,7 @@ export function openLog(path: string): Promise<void> {
 export function openLogFolder(): Promise<void> {
   return call("open_log_folder");
 }
+
+export function openUrl(url: string): Promise<void> {
+  return call("open_url", { url });
+}

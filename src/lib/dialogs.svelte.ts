@@ -11,9 +11,15 @@ interface ConfirmState extends Required<Omit<ConfirmOptions, "message">> {
   resolve: (value: boolean) => void;
 }
 
+export interface AlertLink {
+  label: string;
+  url: string;
+}
+
 interface AlertState {
   title: string;
   message: string;
+  links?: AlertLink[];
   resolve: () => void;
 }
 
@@ -34,9 +40,9 @@ class DialogStore {
     });
   }
 
-  alert(title: string, message: string): Promise<void> {
+  alert(title: string, message: string, links?: AlertLink[]): Promise<void> {
     return new Promise((resolve) => {
-      this.alertState = { title, message, resolve };
+      this.alertState = { title, message, links, resolve };
     });
   }
 

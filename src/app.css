@@ -1029,6 +1029,19 @@ code {
   line-height: 1.55;
 }
 
+.dialog-links {
+  margin-top: 12px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dialog-links .link-button {
+  font-size: 13px;
+}
+
 /* ---------- Forms ---------- */
 
 .field {
