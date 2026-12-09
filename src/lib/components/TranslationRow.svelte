@@ -21,13 +21,11 @@
 
   const sourceFile = $derived(files.find((file) => file.isSource) ?? null);
   const sourceValue = $derived(
-    sourceFile?.entries.find((candidate) => candidate.key === entry.key)?.value ??
-      "",
+    sourceFile ? (app.valueFor(sourceFile.path, entry.key) ?? "") : "",
   );
 
   function valueFor(file: LinkedFileView): string | null {
-    const match = file.entries.find((candidate) => candidate.key === entry.key);
-    return match ? match.value : null;
+    return app.valueFor(file.path, entry.key);
   }
 
   function startEditing(file: LinkedFileView) {

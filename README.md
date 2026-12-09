@@ -14,7 +14,9 @@ Built with Tauri 2 (Rust) and Svelte 5.
 - The first linked file becomes the source file; change it at any time from the
   File menu or the toolbar.
 - Source-ordered key list with a search box that matches keys and values in
-  every readable linked file.
+  every readable linked file, paginated at 100 rows per page by default. The
+  page size can be changed in Settings, or pagination can be disabled to show
+  every result.
 - Expandable rows showing every linked language, with inline editing that saves
   only the affected key. `Ctrl`/`Cmd`+`Enter` saves, `Escape` cancels, and
   clicking away saves.
@@ -137,6 +139,9 @@ The log file format is:
 
 The MyMemory contact email is optional. When set, it is sent as the `de` query
 parameter. It is stored locally and masked in error logs.
+
+The list page size is also stored in `settings.json` as `pageSize`. It defaults
+to `100`; a value of `0` disables pagination and shows all results.
 
 ## Translation file format
 

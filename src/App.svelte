@@ -29,7 +29,20 @@
   const canAdd = $derived(
     app.linkedFiles.some((file) => file.status === "ok"),
   );
-  const filtered = $derived(app.search.trim().length > 0);
+  const filtered = $derived(app.search.trim().length >= 2);
+  const paginated = $derived(
+    app.pageSize > 0 && app.rows.length > app.pageSize,
+  );
+  const pageStart = $derived(
+    paginated ? (app.currentPage - 1) * app.pageSize + 1 : 0,
+  );
+  const pageEnd = $derived(
+    paginated
+      ? Math.min(app.currentPage * app.pageSize, app.rows.length)
+      : app.rows.length,
+  );
+
+  let listArea = $state<HTMLElement | null>(null);
 
   async function showAbout() {
     const version = app.info?.version ? ` ${app.info.version}` : "";
@@ -101,6 +114,15 @@
       unlisten?.();
     };
   });
+
+  function onSearch(event: Event) {
+    app.setSearch((event.currentTarget as HTMLInputElement).value);
+  }
+
+  function changePage(page: number) {
+    app.setPage(page);
+    listArea?.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   function openAdd() {
     if (!canAdd) {
@@ -189,19 +211,24 @@
         <span class="search-icon" aria-hidden="true">⌕</span>
         <input
           type="search"
-          placeholder="Search by key or any translation value"
-          bind:value={app.search}
+          placeholder="Search by key or value (min 2 characters)"
+          value={app.search}
+          oninput={onSearch}
           autocomplete="off"
         />
       </label>
       <span class="row-count">
-        {app.rows.length}
-        {app.rows.length === 1 ? "key" : "keys"}
-        {#if filtered}matched{/if}
+        {#if paginated}
+          {pageStart}–{pageEnd} of {app.rows.length}
+          {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
+        {:else}
+          {app.rows.length}
+          {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
+        {/if}
       </span>
     </section>
 
-    <section class="list-area" aria-label="Translation keys">
+    <section class="list-area" aria-label="Translation keys" bind:this={listArea}>
       {#if sourceBroken}
         <div class="empty-state compact">
           <h2>The source file cannot be read</h2>
@@ -237,12 +264,12 @@
         <div class="empty-state compact">
           <h2>No keys match “{app.search}”</h2>
           <p>Search matches keys and values in every readable linked file.</p>
-          <button class="button secondary small" type="button" onclick={() => (app.search = "")}>
+          <button class="button secondary small" type="button" onclick={() => app.setSearch("")}>
             Clear search
           </button>
         </div>
       {:else}
-        {#each app.rows as entry (entry.key)}
+        {#each app.pageRows as entry (entry.key)}
           <TranslationRow
             {entry}
             files={app.linkedFiles}
@@ -253,6 +280,49 @@
       {/if}
 
       <div class="list-footer">
+        {#if app.totalPages > 1}
+          <nav class="pagination" aria-label="Pagination">
+            <button
+              class="button secondary small"
+              type="button"
+              disabled={app.currentPage <= 1}
+              onclick={() => changePage(1)}
+              aria-label="First page"
+            >
+              « First
+            </button>
+            <button
+              class="button secondary small"
+              type="button"
+              disabled={app.currentPage <= 1}
+              onclick={() => changePage(app.currentPage - 1)}
+              aria-label="Previous page"
+            >
+              ‹ Prev
+            </button>
+            <span class="pagination-info" aria-live="polite">
+              Page {app.currentPage} of {app.totalPages}
+            </span>
+            <button
+              class="button secondary small"
+              type="button"
+              disabled={app.currentPage >= app.totalPages}
+              onclick={() => changePage(app.currentPage + 1)}
+              aria-label="Next page"
+            >
+              Next ›
+            </button>
+            <button
+              class="button secondary small"
+              type="button"
+              disabled={app.currentPage >= app.totalPages}
+              onclick={() => changePage(app.totalPages)}
+              aria-label="Last page"
+            >
+              Last »
+            </button>
+          </nav>
+        {/if}
         <button
           class="add-row-button"
           type="button"

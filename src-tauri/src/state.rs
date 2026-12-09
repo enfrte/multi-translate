@@ -1,9 +1,8 @@
 use crate::logging::{redact_email, ErrorLogger};
 use crate::mymemory::{MyMemoryClient, Translator};
 use crate::settings::{self, LinkedFile, Settings};
-use crate::translations::{diff_keys, load_file, Entry, FileStatus, LoadedFile, TranslationFile};
+use crate::translations::{diff_entries, Entry, FileCache, FileStatus, LoadedFile};
 use serde::Serialize;
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use tauri::Manager;
@@ -16,6 +15,7 @@ pub struct AppState {
     pub translator: Arc<dyn Translator>,
     pub email: Arc<RwLock<Option<String>>>,
     pub write_lock: Arc<tokio::sync::Mutex<()>>,
+    pub file_cache: FileCache,
     pub settings_warning: Option<String>,
 }
 
@@ -40,6 +40,7 @@ impl AppState {
             translator,
             email: email_handle,
             write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            file_cache: FileCache::new(),
             settings_warning: handle.load_warning,
         })
     }
@@ -111,6 +112,7 @@ pub struct AppStateDto {
     pub source_path: Option<String>,
     pub key_report: KeyReport,
     pub contact_email: Option<String>,
+    pub page_size: u32,
     pub log_dir: String,
     pub settings_warning: Option<String>,
 }
@@ -121,10 +123,10 @@ pub fn load_state(app: &tauri::AppHandle, log_file_errors: bool) -> AppStateDto 
     let source_path = settings.source_path.clone();
 
     let mut views = Vec::with_capacity(settings.linked_files.len());
-    let mut loaded_by_path: HashMap<String, LoadedFile> = HashMap::new();
+    let mut loaded_files = Vec::with_capacity(settings.linked_files.len());
 
     for linked in &settings.linked_files {
-        let loaded = load_file(Path::new(&linked.path));
+        let loaded = state.file_cache.load(Path::new(&linked.path));
         if log_file_errors {
             if let Some(error) = &loaded.error {
                 state
@@ -132,26 +134,28 @@ pub fn load_state(app: &tauri::AppHandle, log_file_errors: bool) -> AppStateDto 
                     .log("load_translation", &format!("{}: {}", linked.path, error));
             }
         }
-        let view = view_for(linked, &loaded, source_path.as_deref());
-        loaded_by_path.insert(linked.path.clone(), loaded);
+        let view = view_for(linked, loaded.as_ref(), source_path.as_deref());
         views.push(view);
+        loaded_files.push(loaded);
     }
 
-    let source_view = views.iter().find(|view| view.is_source);
-    let source_status = source_view
-        .map(|view| view.status)
+    let source_index = views.iter().position(|view| view.is_source);
+    let source_status = source_index
+        .map(|index| views[index].status)
         .unwrap_or(FileStatus::Missing);
-    let source_error = source_view.and_then(|view| view.error.clone());
-    let source_file: Option<TranslationFile> = source_view
-        .filter(|view| view.status == FileStatus::Ok)
-        .map(|view| TranslationFile::from_entries(view.entries.clone()));
+    let source_error = source_index.and_then(|index| views[index].error.clone());
+    let source_entries: Option<&[Entry]> = match source_index {
+        Some(index) if views[index].status == FileStatus::Ok => {
+            Some(loaded_files[index].entries.as_slice())
+        }
+        _ => None,
+    };
 
     let mut report_files = Vec::with_capacity(views.len());
-    for view in &views {
-        let diff = source_file.as_ref().and_then(|source| {
+    for (index, view) in views.iter().enumerate() {
+        let diff = source_entries.and_then(|source| {
             if view.status == FileStatus::Ok {
-                let target = TranslationFile::from_entries(view.entries.clone());
-                Some(diff_keys(source, &target))
+                Some(diff_entries(source, &loaded_files[index].entries))
             } else {
                 None
             }
@@ -166,7 +170,7 @@ pub fn load_state(app: &tauri::AppHandle, log_file_errors: bool) -> AppStateDto 
         });
     }
 
-    let has_issues = source_file.is_none()
+    let has_issues = source_entries.is_none()
         || views.iter().any(|view| view.status != FileStatus::Ok)
         || report_files
             .iter()
@@ -183,6 +187,7 @@ pub fn load_state(app: &tauri::AppHandle, log_file_errors: bool) -> AppStateDto 
             has_issues,
         },
         contact_email: settings.contact_email,
+        page_size: settings.page_size,
         log_dir: state.logger.dir().to_string_lossy().to_string(),
         settings_warning: state.settings_warning.clone(),
     }

@@ -42,6 +42,8 @@ export interface AppState {
   sourcePath: string | null;
   keyReport: KeyReport;
   contactEmail: string | null;
+  /** Number of translation rows shown per page. `0` disables pagination. */
+  pageSize: number;
   logDir: string;
   settingsWarning: string | null;
 }

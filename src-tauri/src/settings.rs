@@ -11,7 +11,14 @@ pub struct LinkedFile {
     pub flag_country_code: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub const DEFAULT_PAGE_SIZE: u32 = 100;
+pub const MAX_PAGE_SIZE: u32 = 100_000;
+
+fn default_page_size() -> u32 {
+    DEFAULT_PAGE_SIZE
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
     #[serde(default)]
@@ -20,6 +27,20 @@ pub struct Settings {
     pub source_path: Option<String>,
     #[serde(default)]
     pub contact_email: Option<String>,
+    /// Number of translation rows shown per page. `0` disables pagination.
+    #[serde(default = "default_page_size")]
+    pub page_size: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            linked_files: Vec::new(),
+            source_path: None,
+            contact_email: None,
+            page_size: DEFAULT_PAGE_SIZE,
+        }
+    }
 }
 
 pub struct SettingsHandle {
@@ -95,6 +116,9 @@ pub fn sanitize(mut settings: Settings) -> Settings {
         .contact_email
         .map(|email| email.trim().to_string())
         .filter(|email| !email.is_empty());
+
+    // `0` means pagination is disabled; any other value is capped to a sane maximum.
+    settings.page_size = settings.page_size.min(MAX_PAGE_SIZE);
 
     settings
 }
@@ -326,12 +350,39 @@ mod tests {
             }],
             source_path: Some("/missing.json".into()),
             contact_email: Some("  ".into()),
+            page_size: 500,
         });
         assert_eq!(settings.linked_files[0].path, "/tmp/en.json");
         assert_eq!(settings.linked_files[0].language_code, "en");
         assert_eq!(settings.linked_files[0].flag_country_code, "gb");
         assert_eq!(settings.source_path.as_deref(), Some("/tmp/en.json"));
         assert!(settings.contact_email.is_none());
+        assert_eq!(settings.page_size, 500);
+    }
+
+    #[test]
+    fn settings_default_page_size_is_100() {
+        assert_eq!(Settings::default().page_size, DEFAULT_PAGE_SIZE);
+        assert_eq!(DEFAULT_PAGE_SIZE, 100);
+
+        let value = serde_json::json!({ "linkedFiles": [] });
+        let settings: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.page_size, DEFAULT_PAGE_SIZE);
+    }
+
+    #[test]
+    fn sanitize_keeps_disabled_pagination_and_caps_large_values() {
+        let disabled = sanitize(Settings {
+            page_size: 0,
+            ..Settings::default()
+        });
+        assert_eq!(disabled.page_size, 0);
+
+        let capped = sanitize(Settings {
+            page_size: u32::MAX,
+            ..Settings::default()
+        });
+        assert_eq!(capped.page_size, MAX_PAGE_SIZE);
     }
 
     #[test]

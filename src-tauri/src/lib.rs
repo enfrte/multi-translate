@@ -35,7 +35,7 @@ pub fn run() {
             commands::save_translation,
             commands::add_translation,
             commands::translate_text,
-            commands::update_contact_email,
+            commands::update_settings,
             commands::update_file_meta,
             commands::get_error_logs,
             commands::open_log,

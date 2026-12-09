@@ -2,7 +2,7 @@ use crate::logging::LogFile;
 use crate::mymemory::Translation;
 use crate::settings::{self, LinkedFile};
 use crate::state::{load_state, AppState, AppStateDto};
-use crate::translations::{self, load_file, FileStatus};
+use crate::translations::{self, FileStatus, LoadedFile};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -157,7 +157,7 @@ pub async fn link_file(
         ));
     }
 
-    let loaded = load_file(Path::new(&path));
+    let loaded = state.file_cache.load(Path::new(&path));
     match loaded.status {
         FileStatus::Missing => {
             return Err(log_err(
@@ -174,6 +174,7 @@ pub async fn link_file(
                     "invalid_json",
                     loaded
                         .error
+                        .clone()
                         .unwrap_or_else(|| "Invalid translation file".to_string()),
                 )
                 .path(path)
@@ -240,7 +241,7 @@ pub async fn relink_file(
         ));
     }
 
-    let loaded = load_file(Path::new(&new_path));
+    let loaded = state.file_cache.load(Path::new(&new_path));
     match loaded.status {
         FileStatus::Missing => {
             return Err(log_err(
@@ -257,6 +258,7 @@ pub async fn relink_file(
                     "invalid_json",
                     loaded
                         .error
+                        .clone()
                         .unwrap_or_else(|| "Invalid translation file".to_string()),
                 )
                 .path(new_path)
@@ -283,6 +285,7 @@ pub async fn relink_file(
             CommandError::new("settings_write_failed", err),
         ));
     }
+    state.file_cache.invalidate(Path::new(&old));
     *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = current;
 
     Ok(load_state(&app, true))
@@ -321,6 +324,7 @@ pub async fn unlink_file(app: tauri::AppHandle, path: String) -> CmdResult<AppSt
             CommandError::new("settings_write_failed", err),
         ));
     }
+    state.file_cache.invalidate(Path::new(&removed.path));
     *state.settings.lock().unwrap_or_else(|e| e.into_inner()) = current;
 
     Ok(load_state(&app, true))
@@ -341,6 +345,7 @@ pub async fn reload_file(app: tauri::AppHandle, path: String) -> CmdResult<AppSt
             CommandError::new("not_linked", "That file is not linked").path(path),
         ));
     }
+    state.file_cache.invalidate(Path::new(&path));
     Ok(load_state(&app, true))
 }
 
@@ -404,9 +409,15 @@ pub async fn save_translation(
     let write_lock = Arc::clone(&state.write_lock);
     let _guard = write_lock.lock().await;
 
-    if let Err(err) = translations::save_translation(Path::new(&path), &key, &value) {
-        let error = save_command_error(&path, &key, err);
-        return Err(log_err(&state, "save_translation", error));
+    match translations::save_translation_file(Path::new(&path), &key, &value) {
+        Ok(result) => {
+            state.file_cache.store(Path::new(&path), result.file);
+        }
+        Err(err) => {
+            state.file_cache.invalidate(Path::new(&path));
+            let error = save_command_error(&path, &key, err);
+            return Err(log_err(&state, "save_translation", error));
+        }
     }
     drop(_guard);
 
@@ -465,8 +476,11 @@ pub async fn add_translation(
         .collect();
 
     // Refuse the whole operation if the key already exists in any readable file.
+    // Reuse these cached copies while adding so each file is validated once.
+    let mut loaded_files: std::collections::HashMap<String, Arc<LoadedFile>> =
+        std::collections::HashMap::with_capacity(current.linked_files.len());
     for linked in &current.linked_files {
-        let loaded = load_file(Path::new(&linked.path));
+        let loaded = state.file_cache.load(Path::new(&linked.path));
         if loaded.status == FileStatus::Ok && loaded.entries.iter().any(|entry| entry.key == key) {
             return Err(log_err(
                 &state,
@@ -479,6 +493,7 @@ pub async fn add_translation(
                 .key(key),
             ));
         }
+        loaded_files.insert(linked.path.clone(), loaded);
     }
 
     let write_lock = Arc::clone(&state.write_lock);
@@ -486,14 +501,19 @@ pub async fn add_translation(
 
     let mut results = Vec::with_capacity(current.linked_files.len());
     for linked in &current.linked_files {
-        let loaded = load_file(Path::new(&linked.path));
+        let loaded = loaded_files
+            .get(&linked.path)
+            .expect("loaded file missing from cache");
         if loaded.status != FileStatus::Ok {
             let message = if loaded.status == FileStatus::Missing {
                 "File is missing; skipped".to_string()
             } else {
                 format!(
                     "File is invalid; skipped: {}",
-                    loaded.error.unwrap_or_else(|| "unknown error".to_string())
+                    loaded
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "unknown error".to_string())
                 )
             };
             state.log_error(
@@ -512,13 +532,17 @@ pub async fn add_translation(
             .get(&linked.path)
             .cloned()
             .unwrap_or_default();
-        match translations::append_key(Path::new(&linked.path), &key, &value) {
-            Ok(()) => results.push(FileWriteResult {
-                path: linked.path.clone(),
-                ok: true,
-                error: None,
-            }),
+        match translations::append_key_file(Path::new(&linked.path), &key, &value) {
+            Ok(file) => {
+                state.file_cache.store(Path::new(&linked.path), file);
+                results.push(FileWriteResult {
+                    path: linked.path.clone(),
+                    ok: true,
+                    error: None,
+                });
+            }
             Err(err) => {
+                state.file_cache.invalidate(Path::new(&linked.path));
                 let error = save_command_error(&linked.path, &key, err);
                 state.log_error(
                     "add_translation",
@@ -575,9 +599,10 @@ pub async fn translate_text(
 }
 
 #[tauri::command]
-pub async fn update_contact_email(
+pub async fn update_settings(
     app: tauri::AppHandle,
     contact_email: Option<String>,
+    page_size: u32,
 ) -> CmdResult<AppStateDto> {
     let state = app.state::<AppState>();
     let email = match settings::normalize_email(contact_email) {
@@ -585,18 +610,33 @@ pub async fn update_contact_email(
         Err(message) => {
             return Err(log_err(
                 &state,
-                "update_contact_email",
+                "update_settings",
                 CommandError::new("invalid_email", message),
             ))
         }
     };
 
+    if page_size > settings::MAX_PAGE_SIZE {
+        return Err(log_err(
+            &state,
+            "update_settings",
+            CommandError::new(
+                "invalid_page_size",
+                format!(
+                    "Results per page must be between 1 and {}, or 0 to disable pagination",
+                    settings::MAX_PAGE_SIZE
+                ),
+            ),
+        ));
+    }
+
     let mut current = state.settings_snapshot();
     current.contact_email = email.clone();
+    current.page_size = page_size;
     if let Err(err) = state.persist(&current) {
         return Err(log_err(
             &state,
-            "update_contact_email",
+            "update_settings",
             CommandError::new("settings_write_failed", err),
         ));
     }

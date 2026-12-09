@@ -6,6 +6,7 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -34,6 +35,7 @@ pub struct TranslationFile {
 }
 
 impl TranslationFile {
+    #[cfg(test)]
     pub fn from_entries(entries: Vec<Entry>) -> Self {
         let mut index = HashMap::new();
         let mut nodes = Vec::new();
@@ -77,10 +79,6 @@ impl TranslationFile {
         }
     }
 
-    pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|e| e.key.as_str())
-    }
-
     pub fn to_json_string(&self) -> Result<String, SaveError> {
         let value = nodes_to_value(&self.nodes, &self.entries);
         let mut out = serde_json::to_string_pretty(&value)
@@ -90,6 +88,7 @@ impl TranslationFile {
     }
 }
 
+#[cfg(test)]
 fn insert_node(nodes: &mut Vec<Node>, group: &[String], entry_index: usize) {
     let Some((name, rest)) = group.split_first() else {
         nodes.push(Node::Entry(entry_index));
@@ -389,6 +388,117 @@ pub fn load_file(path: &Path) -> LoadedFile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+#[derive(Debug)]
+struct CachedFile {
+    stamp: FileStamp,
+    loaded: Arc<LoadedFile>,
+}
+
+/// Caches parsed translation files and invalidates entries when the file's
+/// modification time or size changes. External edits are picked up on the next
+/// load while unchanged files are not read and parsed again.
+#[derive(Debug, Default)]
+pub struct FileCache {
+    files: Mutex<HashMap<PathBuf, CachedFile>>,
+}
+
+impl FileCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn load(&self, path: &Path) -> Arc<LoadedFile> {
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                self.remove(path);
+                return Arc::new(LoadedFile::missing());
+            }
+            Err(err) => {
+                self.remove(path);
+                return Arc::new(LoadedFile::invalid(
+                    format!("Could not read file metadata: {err}"),
+                    None,
+                    None,
+                ));
+            }
+        };
+
+        if !metadata.is_file() {
+            self.remove(path);
+            return Arc::new(LoadedFile::invalid("Path is not a regular file", None, None));
+        }
+
+        let stamp = FileStamp {
+            modified: metadata.modified().ok(),
+            len: metadata.len(),
+        };
+
+        if let Some(cached) = self.files.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+            if cached.stamp == stamp {
+                return Arc::clone(&cached.loaded);
+            }
+        }
+
+        let loaded = Arc::new(load_file(path));
+        if loaded.status != FileStatus::Missing {
+            self.files
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    path.to_path_buf(),
+                    CachedFile {
+                        stamp,
+                        loaded: Arc::clone(&loaded),
+                    },
+                );
+        }
+        loaded
+    }
+
+    /// Stores a file that was just written, using its current metadata stamp.
+    pub fn store(&self, path: &Path, file: TranslationFile) {
+        let stamp = match fs::metadata(path) {
+            Ok(metadata) if metadata.is_file() => FileStamp {
+                modified: metadata.modified().ok(),
+                len: metadata.len(),
+            },
+            _ => {
+                self.remove(path);
+                return;
+            }
+        };
+
+        self.files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                path.to_path_buf(),
+                CachedFile {
+                    stamp,
+                    loaded: Arc::new(LoadedFile::ok(file)),
+                },
+            );
+    }
+
+    pub fn invalidate(&self, path: &Path) {
+        self.remove(path);
+    }
+
+    fn remove(&self, path: &Path) {
+        self.files
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(path);
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
     #[error("File not found")]
@@ -443,16 +553,45 @@ pub struct SaveOutcome {
     pub appended: bool,
 }
 
-pub fn save_translation(path: &Path, key: &str, value: &str) -> Result<SaveOutcome, SaveError> {
+#[derive(Debug)]
+pub struct SaveResult {
+    /// Kept for callers that care whether a key was appended. The Tauri
+    /// command only needs `file` to refresh the parse cache.
+    #[allow(dead_code)]
+    pub outcome: SaveOutcome,
+    pub file: TranslationFile,
+}
+
+/// Saves a key and returns the file that was written so callers can refresh
+/// their caches without re-reading and re-parsing it.
+pub fn save_translation_file(
+    path: &Path,
+    key: &str,
+    value: &str,
+) -> Result<SaveResult, SaveError> {
     let text = read_text(path)?;
     let mut file = parse_for_save(path, &text)?;
     let appended = file.set(key, value);
     let serialized = file.to_json_string()?;
     atomic_write(path, &serialized)?;
-    Ok(SaveOutcome { appended })
+    Ok(SaveResult {
+        outcome: SaveOutcome { appended },
+        file,
+    })
 }
 
-pub fn append_key(path: &Path, key: &str, value: &str) -> Result<(), SaveError> {
+#[cfg(test)]
+pub fn save_translation(path: &Path, key: &str, value: &str) -> Result<SaveOutcome, SaveError> {
+    save_translation_file(path, key, value).map(|result| result.outcome)
+}
+
+/// Appends a key and returns the file that was written so callers can refresh
+/// their caches without re-reading and re-parsing it.
+pub fn append_key_file(
+    path: &Path,
+    key: &str,
+    value: &str,
+) -> Result<TranslationFile, SaveError> {
     let text = read_text(path)?;
     let mut file = parse_for_save(path, &text)?;
     if file.contains(key) {
@@ -461,7 +600,12 @@ pub fn append_key(path: &Path, key: &str, value: &str) -> Result<(), SaveError> 
     file.set(key, value);
     let serialized = file.to_json_string()?;
     atomic_write(path, &serialized)?;
-    Ok(())
+    Ok(file)
+}
+
+#[cfg(test)]
+pub fn append_key(path: &Path, key: &str, value: &str) -> Result<(), SaveError> {
+    append_key_file(path, key, value).map(|_| ())
 }
 
 fn temp_path_for(path: &Path) -> Result<PathBuf, SaveError> {
@@ -515,23 +659,27 @@ pub struct KeyDiff {
     pub extra: Vec<String>,
 }
 
-pub fn diff_keys(source: &TranslationFile, target: &TranslationFile) -> KeyDiff {
-    let target_keys: std::collections::HashSet<&str> = target.keys().collect();
-    let source_keys: std::collections::HashSet<&str> = source.keys().collect();
+pub fn diff_entries(source: &[Entry], target: &[Entry]) -> KeyDiff {
+    let target_keys: std::collections::HashSet<&str> =
+        target.iter().map(|entry| entry.key.as_str()).collect();
+    let source_keys: std::collections::HashSet<&str> =
+        source.iter().map(|entry| entry.key.as_str()).collect();
 
     let missing = source
-        .keys()
-        .filter(|key| !target_keys.contains(key))
-        .map(ToOwned::to_owned)
+        .iter()
+        .filter(|entry| !target_keys.contains(entry.key.as_str()))
+        .map(|entry| entry.key.clone())
         .collect();
     let extra = target
-        .keys()
-        .filter(|key| !source_keys.contains(key))
-        .map(ToOwned::to_owned)
+        .iter()
+        .filter(|entry| !source_keys.contains(entry.key.as_str()))
+        .map(|entry| entry.key.clone())
         .collect();
 
     KeyDiff { missing, extra }
 }
+
+
 
 #[cfg(test)]
 mod tests {
@@ -849,7 +997,7 @@ mod tests {
     fn diff_reports_missing_and_extra_in_order() {
         let source = parse(r#"{"A":"a","B":"b","C":"c"}"#);
         let target = parse(r#"{"B":"b","C":"c","D":"d","E":"e"}"#);
-        let diff = diff_keys(&source, &target);
+        let diff = diff_entries(&source.entries, &target.entries);
         assert_eq!(diff.missing, vec!["A".to_string()]);
         assert_eq!(diff.extra, vec!["D".to_string(), "E".to_string()]);
     }
@@ -886,6 +1034,55 @@ mod tests {
         let loaded = load_file(&path);
         assert_eq!(loaded.status, FileStatus::Ok);
         assert_eq!(loaded.entries[0].key, "A");
+    }
+
+    #[test]
+    fn cache_reuses_unchanged_file_and_reloads_after_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("en.json");
+        fs::write(&path, "{\"A\":\"a\"}").unwrap();
+
+        let cache = FileCache::new();
+        let first = cache.load(&path);
+        assert_eq!(first.entries[0].value, "a");
+
+        let second = cache.load(&path);
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
+
+        // A different length guarantees a stamp change even on filesystems
+        // with coarse modification-time resolution.
+        fs::write(&path, "{\"A\":\"bb\"}").unwrap();
+        let third = cache.load(&path);
+        assert_eq!(third.entries[0].value, "bb");
+        assert!(!std::sync::Arc::ptr_eq(&second, &third));
+    }
+
+    #[test]
+    fn cache_store_serves_written_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("en.json");
+        fs::write(&path, "{\"A\":\"a\"}").unwrap();
+
+        let cache = FileCache::new();
+        let mut file = parse("{\"A\":\"a\"}");
+        file.set("A", "cached");
+        cache.store(&path, file);
+
+        // The on-disk value is still "a"; the cache must serve "cached".
+        let loaded = cache.load(&path);
+        assert_eq!(loaded.entries[0].value, "cached");
+    }
+
+    #[test]
+    fn cache_reports_removed_file_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("en.json");
+        fs::write(&path, "{\"A\":\"a\"}").unwrap();
+
+        let cache = FileCache::new();
+        assert_eq!(cache.load(&path).status, FileStatus::Ok);
+        fs::remove_file(&path).unwrap();
+        assert_eq!(cache.load(&path).status, FileStatus::Missing);
     }
 
     #[test]

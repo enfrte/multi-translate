@@ -98,10 +98,11 @@ export function translateText(
   return call("translate_text", { text, from, to });
 }
 
-export function updateContactEmail(
+export function updateSettings(
   contactEmail: string | null,
+  pageSize: number,
 ): Promise<AppState> {
-  return call("update_contact_email", { contactEmail });
+  return call("update_settings", { contactEmail, pageSize });
 }
 
 export function updateFileMeta(

@@ -140,6 +140,7 @@
         await app.alert("Some files were not updated", sections.join("\n\n"));
       } else {
         app.showToast(`Added “${key}” to ${results.length} files`, "success");
+        await app.revealKey(key);
       }
     } catch (cause) {
       keyError = normalizeError(cause).message;
