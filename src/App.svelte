@@ -207,25 +207,37 @@
     <WarningBanner />
 
     <section class="list-toolbar">
-      <label class="search-field">
-        <span class="search-icon" aria-hidden="true">⌕</span>
-        <input
-          type="search"
-          placeholder="Search by key or value (min 2 characters)"
-          value={app.search}
-          oninput={onSearch}
-          autocomplete="off"
-        />
-      </label>
-      <span class="row-count">
-        {#if paginated}
-          {pageStart}–{pageEnd} of {app.rows.length}
-          {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
-        {:else}
-          {app.rows.length}
-          {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
-        {/if}
-      </span>
+      <div class="toolbar-row">
+        <label class="search-field">
+          <span class="search-icon" aria-hidden="true">⌕</span>
+          <input
+            type="search"
+            placeholder="Search by key or value (min 2 characters)"
+            value={app.search}
+            oninput={onSearch}
+            autocomplete="off"
+          />
+        </label>
+        <span class="row-count">
+          {#if paginated}
+            {pageStart}–{pageEnd} of {app.rows.length}
+            {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
+          {:else}
+            {app.rows.length}
+            {app.rows.length === 1 ? "key" : "keys"}{#if filtered} matched{/if}
+          {/if}
+        </span>
+      </div>
+      <button
+        class="add-row-button"
+        type="button"
+        disabled={!canAdd}
+        onclick={openAdd}
+        title={canAdd ? "Add a key to every linked file" : "Link an editable file first"}
+      >
+        <span class="plus" aria-hidden="true">＋</span>
+        Add translation
+      </button>
     </section>
 
     <section class="list-area" aria-label="Translation keys" bind:this={listArea}>
@@ -323,16 +335,6 @@
             </button>
           </nav>
         {/if}
-        <button
-          class="add-row-button"
-          type="button"
-          disabled={!canAdd}
-          onclick={openAdd}
-          title={canAdd ? "Add a key to every linked file" : "Link an editable file first"}
-        >
-          <span class="plus" aria-hidden="true">＋</span>
-          Add translation
-        </button>
       </div>
     </section>
   {/if}
